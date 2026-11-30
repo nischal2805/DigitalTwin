@@ -39,7 +39,7 @@
 
 \begin{document}
 
-\title{Sahayak: A Physics-Based Digital Twin of a Hot-Strip Steel Mill with Explainable Predictive Maintenance, Three-Level Fallback Inference and Human-in-the-Loop Governance}
+\title{Sahayak: Explainable Digital Twin for Steel Mills}
 
 \author{\IEEEauthorblockN{Nischal R E}
 \IEEEauthorblockA{\textit{Dept.\ of Computer Science and Engineering} \\
@@ -55,6 +55,11 @@ nityapmohare.cs23@rvce.edu.in}
 \IEEEauthorblockA{\textit{Dept.\ of Computer Science and Engineering} \\
 \textit{RV College of Engineering}\\
 spoorthys@rvce.edu.in}
+\and
+\IEEEauthorblockN{Dr.\ Sridhar R}
+\IEEEauthorblockA{\textit{Dept.\ of Mechanical Engineering} \\
+\textit{RV College of Engineering}\\
+sridharr@rvce.edu.in}
 }
 
 \maketitle
@@ -293,25 +298,7 @@ Sahayak is organised in three planes (Fig.~\ref{fig:arch}). The \emph{simulation
 \end{figure*}
 
 \subsection{The live loop}
-The orchestrator advances the twin by one tick, builds features from a 30-tick history buffer, and obtains risk, anomaly and explanation from the healthiest level (Fig.~\ref{fig:loop}). Because the same \texttt{make\_features} function serves offline training and online inference, there is no train/serve skew. The loop is deliberately defensive: an exception in any model is caught, recorded as the reason for a fallback and never allowed to stop the stream. A background task calls the LLM at most every five seconds, only when an estimate is needed (Level~3 active) or an asset looks suspicious (risk above 0.25 or anomaly above 0.6), so that the LLM never sits on the critical path.
-
-\begin{figure}[!t]
-\centering
-\begin{tikzpicture}[x=1cm,y=1cm,node distance=0.42cm]
-\node[blk,text width=4.9cm] (a) {1. \texttt{Twin.step()} $\to$ 16 noisy tags and healthy expectations};
-\node[blk,text width=4.9cm,below=of a] (b) {2. Append row to 30-tick buffer; \texttt{make\_features()}};
-\node[blkL1,text width=4.9cm,below=of b] (c) {3. Level 1: \texttt{MLRuntime.predict()} (try/except)};
-\node[blkL2,text width=4.9cm,below=of c] (d) {4. Level 2: \texttt{HealthEngine.update()}};
-\node[blk,text width=4.9cm,fill=yellow!10,below=of d] (e) {5. Router: \texttt{\_resolve()} per capability; log level changes};
-\node[blk,text width=4.9cm,below=of e] (f) {6. Per asset: pick source, build risk, TTF band, diagnosis, \textbf{trust}};
-\node[blk,text width=4.9cm,below=of f] (g) {7. Alert state machine; twin events (failure, prevented); learning};
-\node[blk,text width=4.9cm,below=of g] (h) {8. Broadcast JSON frame on \texttt{/ws/stream}; spawn async \texttt{llm\_tick()}};
-\foreach \s/\t in {a/b,b/c,c/d,d/e,e/f,f/g,g/h} \draw[arr] (\s) -- (\t);
-\draw[darr] (h.east) -- ++(0.4,0) |- node[lbl,pos=0.25,right,rotate=90,anchor=south]{next tick, $1/\mathrm{speed}$ s} (a.east);
-\end{tikzpicture}
-\caption{One iteration of the live loop. The loop never terminates on a model error: failures are caught at steps 3 and 4 and converted into a fallback.}
-\label{fig:loop}
-\end{figure}
+The orchestrator advances the twin by one tick, builds features from a 30-tick history buffer, and obtains risk, anomaly and explanation from the healthiest level. Because the same \texttt{make\_features} function serves offline training and online inference, there is no train/serve skew. The loop is deliberately defensive: an exception in any model is caught, recorded as the reason for a fallback and never allowed to stop the stream. A background task calls the LLM at most every five seconds, only when an estimate is needed (Level~3 active) or an asset looks suspicious (risk above 0.25 or anomaly above 0.6), so that the LLM never sits on the critical path.
 
 \subsection{Interfaces and deployment}
 The API (Table~\ref{tab:api}) is served by FastAPI. The UI subscribes to a single WebSocket that pushes one JSON frame per tick, containing the plant frame, per-asset risks, trust, alerts, thresholds, key indicators and events, and calls REST endpoints for commands. Liveness (\texttt{/healthz}) and readiness (\texttt{/readyz}, which returns HTTP 503 until the models are loaded) endpoints make the service container-friendly. If no trained models exist, the service trains them in a background thread on first start (about one minute) while the UI shows a progress screen and the system runs on Level~2. A Docker Compose file starts the back end together with an nginx container that serves the static UI; the model, report and data directories are volumes.
@@ -456,25 +443,7 @@ An alert opens for an asset when its risk meets its threshold (default 0.5) for 
 The what-if endpoint deep-copies the live twin and the health engine with a fresh noise seed, runs a baseline and a scenario (changed throughput, derate or action) for up to 120 ticks, and scores both with the same level that currently supplies the risk. The UI plots the two risk curves and states how many minutes the action pushes failure back or whether it avoids failure within the horizon. This turns the twin from a monitor into a decision tool.
 
 \subsection{AI council and grounding}
-When asked, the council produces a summary, three role statements (reliability engineer, production planner, safety officer), a recommended action with rationale and a work order (title, steps, parts, estimated downtime). It is fed a small \emph{facts} object: risk, time-to-failure band, provenance, top contributions, diagnosis, trust, allowed actions, recommended action and the what-if outcome. The LLM answer is accepted only if it passes four checks (Fig.~\ref{fig:council}): schema validity; an action contained in the allow-list; exactly three agents; and \emph{numeric grounding}, meaning every number in the prose other than small integers must match a number in the facts within 2\,\% (or 1 unit, or a percentage form of a fraction). Otherwise a deterministic template, written from the same facts, is used and the council is labelled \emph{deterministic template}. If trust is low, the council output is shown as withheld. In all cases the council can only \emph{propose}; execution requires a human decision.
-
-\begin{figure}[!t]
-\centering
-\begin{tikzpicture}[x=1cm,y=1cm,node distance=0.38cm]
-\node[blk,text width=5.4cm] (f) {Facts: risk, TTF band, provenance, top SHAP/factors, trust, allowed actions, what-if};
-\node[blkL3,text width=5.4cm,below=of f] (l) {LLM call (JSON mode, $T{=}0.2$, 12\,s timeout, provider chain)};
-\node[dec,below=0.5cm of l] (d) {schema, allow-list,\\3 agents, numbers\\grounded?};
-\node[blk,text width=2.3cm,below left=0.55cm and -0.3cm of d,fill=green!8] (ok) {Accept: label with model name};
-\node[blk,text width=2.4cm,below right=0.55cm and -0.3cm of d,fill=cL2!10] (tp) {Deterministic template from same facts};
-\node[blkH,text width=5.4cm,below=2.4cm of d] (h) {Proposal shown to operator; log ``Council convened''};
-\draw[arr] (f)--(l); \draw[arr] (l)--(d);
-\draw[arr] (d.south west) -- ++(0,-0.2) -| node[lbl,pos=0.2,above]{yes} (ok.north);
-\draw[arr] (d.south east) -- ++(0,-0.2) -| node[lbl,pos=0.2,above]{no / error} (tp.north);
-\draw[arr] (ok.south) -- (ok.south |- h.north); \draw[arr] (tp.south) -- (tp.south |- h.north);
-\end{tikzpicture}
-\caption{Council generation with grounding checks and template fallback.}
-\label{fig:council}
-\end{figure}
+When asked, the council produces a summary, three role statements (reliability engineer, production planner, safety officer), a recommended action with rationale and a work order (title, steps, parts, estimated downtime). It is fed a small \emph{facts} object: risk, time-to-failure band, provenance, top contributions, diagnosis, trust, allowed actions, recommended action and the what-if outcome. The LLM answer is accepted only if it passes four checks: schema validity; an action contained in the allow-list; exactly three agents; and \emph{numeric grounding}, meaning every number in the prose other than small integers must match a number in the facts within 2\,\% (or 1 unit, or a percentage form of a fraction). Otherwise a deterministic template, written from the same facts, is used and the council is labelled \emph{deterministic template}. If trust is low, the council output is shown as withheld. In all cases the council can only \emph{propose}; execution requires a human decision.
 
 \subsection{Decisions and adaptive thresholds}
 The operator may \emph{approve} the recommendation, \emph{modify} it by choosing another action, or \emph{override} it. An override requires a reason code (false alarm, sensor fault, planned window, production priority or other) and an optional note. Decisions feed a small, bounded learning rule on the alert threshold $\theta_a\in[0.30,0.90]$ (Fig.~\ref{fig:hitl}): a confirmed alert lowers $\theta_a$ by 0.01; an override for ``false alarm'' or ``sensor fault'' raises it by 0.03; and a failure within 180 ticks after an override lowers it by 0.08, because the AI was right. Every change is shown as ``AI learned'' with the old and new value. Learning is intentionally small and bounded, so that one decision cannot silence the system.
@@ -522,60 +491,43 @@ An impact panel converts prevented failures into avoided downtime. When an asset
 The browser UI is a single-page application with five tabs and a persistent top bar showing the link state, a \textsc{Simulation} pill, the current provenance badge and a demo button. All visual state is driven by the one WebSocket frame.
 
 \paragraph{Live Twin.}
-The main view (Fig.~\ref{fig:uinom}) contains a toolbar (scenario injection, simulation speed 1--10$\times$, AI engine mode, outage button, throughput and grade controls), a canvas-rendered 2.5D mill, per-asset risk cards with sparkline and TTF, and three panels for impact, human--AI teamwork indicators (agreement rate, overrides, time to decision) and an event log. The mill is drawn procedurally with no assets or libraries: the hall and static equipment are pre-lit into cached layers, and each frame draws only moving content, namely blackbody-coloured steel (temperature $\to$ RGB), roll rotation, burner flames, cooling sprays, sparks, steam, a quarter-resolution emissive buffer for bloom, and heat shimmer. Fault states are visible directly (Fig.~\ref{fig:mill}): sparks and a red ring on a failing roughing stand, a sensor glyph on a glitching channel, a red-tinted tripped hall and a hazard-striped maintenance mode.
-
-\begin{figure*}[!t]
-\centering
-\includegraphics[width=0.54\textwidth]{figs/f_nominal.jpg}
-\caption{Live Twin tab at nominal operation. Top: scenario, speed, AI-engine and operating-point controls. Centre: canvas mill with a per-asset risk label. Below: asset risk cards, then the Impact, Human--AI teamwork and Event log panels.}
-\label{fig:uinom}
-\end{figure*}
-
-\begin{figure*}[!t]
-\centering
-\includegraphics[width=0.52\textwidth]{figs/mill-v2-scenarios.jpg}
-\caption{Mill view in the states the simulator produces: nominal, S1 bearing wear (sparks, 100\,\% risk on R1), S2 pump cavitation (CB), S3 sensor glitch (glyph on R1), S4 gearbox lube loss (R2), S5 burner fouling (F1), tripped line and maintenance mode. (Image from the project repository.)}
-\label{fig:mill}
-\end{figure*}
+The main view (Fig.~\ref{fig:s1}) contains a toolbar (scenario injection, simulation speed 1--10$\times$, AI engine mode, outage button, throughput and grade controls), a canvas-rendered 2.5D mill, per-asset risk cards with sparkline and TTF, and three panels for impact, human--AI teamwork indicators (agreement rate, overrides, time to decision) and an event log. The mill is drawn procedurally with no assets or libraries: the hall and static equipment are pre-lit into cached layers, and each frame draws only moving content, namely blackbody-coloured steel (temperature $\to$ RGB), roll rotation, burner flames, cooling sprays, sparks, steam, a quarter-resolution emissive buffer for bloom, and heat shimmer. Fault states are visible directly: sparks and a red ring on a failing roughing stand, a sensor glyph on a glitching channel (Fig.~\ref{fig:s3s6}a), a red-tinted tripped hall and a hazard-striped maintenance mode.
 
 \paragraph{Asset drawer.}
 Selecting a card opens a drawer (Fig.~\ref{fig:drawer}): an alert banner, a risk gauge with threshold and RUL band, the anomaly meter, the contribution bars (SHAP for Level~1) with the current and expected values, a diagnosis sentence, the trust ring with agreement and in-distribution components, the what-if controls and chart, the council, the learned-threshold sparkline and the Approve/Modify/Override bar. Each section carries the provenance badge of its source.
 
 \begin{figure*}[!t]
 \centering
-\subfloat[Alert, risk gauge, anomaly, SHAP contributions]{\includegraphics[height=4.8cm]{figs/f_drawer_top.jpg}}\hfill
-\subfloat[What-if: failure pushed back by an action]{\includegraphics[height=4.8cm]{figs/f_drawer_mid.jpg}}\hfill
-\subfloat[AI council: summary, roles, recommendation]{\includegraphics[height=4.8cm]{figs/f_council.jpg}}
+\subfloat[Alert, risk gauge, anomaly, SHAP contributions]{\includegraphics[height=7.2cm]{figs/f_drawer_top.jpg}}\hfill
+\subfloat[What-if: failure pushed back by an action]{\includegraphics[height=7.2cm]{figs/f_drawer_mid.jpg}}\hfill
+\subfloat[AI council: summary, roles, recommendation]{\includegraphics[height=7.2cm]{figs/f_council.jpg}}
 \caption{Asset drawer for R1 during the S1 bearing-wear scenario with the ML level active.}
 \label{fig:drawer}
 \end{figure*}
 
 \begin{figure*}[!t]
 \centering
-\subfloat[Alert raised on R1: 51\,\% risk and about 75\,min to failure; emergency recommendation toast]{\includegraphics[width=0.41\textwidth]{figs/f_s1_alert.jpg}}\hfill
-\subfloat[After approval: line derated, ``AI learned'' threshold update and decision logged]{\includegraphics[width=0.41\textwidth]{figs/f_approved.jpg}}
-\caption{S1 alert-to-decision sequence in the Live Twin tab.}
+\includegraphics[width=0.8\textwidth]{figs/f_s1_alert.jpg}
+\caption{Live Twin tab during scenario S1 (bearing wear). Top: scenario, speed, AI-engine and operating-point controls. Centre: the canvas-rendered mill with a per-asset risk label. Bottom: risk cards, with an alert on R1 (51\,\% risk, about 75\,min to failure) and an emergency-recommendation toast; the asset drawer is open on the right. The Impact, Human--AI teamwork and Event log panels lie below the cards.}
 \label{fig:s1}
 \end{figure*}
 
 \begin{figure*}[!t]
 \centering
-\subfloat[S3: sensor glitch on R1; risk stays at 0\,\% and the drawer shows anomaly without a mechanical signature]{\includegraphics[width=0.41\textwidth]{figs/f_s3_glitch.jpg}}\hfill
-\subfloat[S6: model outage; badge turns amber (Health Engine) and fallback toasts appear]{\includegraphics[width=0.41\textwidth]{figs/f_s6_fallback.jpg}}
+\subfloat[S3: sensor glitch on R1; risk stays at 0\,\% and the drawer shows anomaly without a mechanical signature]{\includegraphics[width=0.46\textwidth]{figs/f_s3_glitch.jpg}}\hfill
+\subfloat[S6: model outage; badge turns amber (Health Engine) and fallback toasts appear]{\includegraphics[width=0.46\textwidth]{figs/f_s6_fallback.jpg}}
 \caption{Scenarios that test trust and resilience.}
 \label{fig:s3s6}
 \end{figure*}
 
 \paragraph{Analysis tabs.}
-\emph{Explain} (Fig.~\ref{fig:tabs}a) shows global SHAP importance as ranked bars and a beeswarm for each asset on a balanced held-out sample; \emph{Model Report} (Fig.~\ref{fig:tabs}b) lists metrics per asset and compares LightGBM with static limits; \emph{Audit Log} (Fig.~\ref{fig:tabs}c) is a filterable table with CSV export; and \emph{Twin Spec} (Fig.~\ref{fig:tabs}d) documents the architecture, fallback chain, tags, equations and fault catalogue from the running service, so the documentation cannot drift from the code. A scripted \emph{Demo} runs all six scenarios in about four minutes with captions and a presentation mode.
+\emph{Explain} (Fig.~\ref{fig:tabs}a) shows global SHAP importance as ranked bars and a beeswarm for each asset on a balanced held-out sample; \emph{Model Report} lists metrics per asset and compares LightGBM with static limits; \emph{Audit Log} (Fig.~\ref{fig:tabs}b) is a filterable table with CSV export; and \emph{Twin Spec} documents the architecture, fallback chain, tags, equations and fault catalogue from the running service, so the documentation cannot drift from the code. A scripted \emph{Demo} runs all six scenarios in about four minutes with captions and a presentation mode.
 
 \begin{figure*}[!t]
 \centering
-\subfloat[Explain: global SHAP for R1]{\includegraphics[width=0.41\textwidth]{figs/f_explain.jpg}}\hfill
-\subfloat[Model Report: per-asset metrics and baselines]{\includegraphics[width=0.41\textwidth]{figs/f_report.jpg}}\\[2pt]
-\subfloat[Audit Log: append-only events]{\includegraphics[width=0.41\textwidth]{figs/f_audit.jpg}}\hfill
-\subfloat[Twin Spec: architecture and fallback chain]{\includegraphics[width=0.41\textwidth]{figs/f_spec.jpg}}
-\caption{The four analysis tabs of the Sahayak UI.}
+\subfloat[Explain: global SHAP bars and beeswarm for R1]{\includegraphics[width=0.46\textwidth]{figs/f_explain.jpg}}\hfill
+\subfloat[Audit Log: append-only events with actor and provenance]{\includegraphics[width=0.46\textwidth]{figs/f_audit.jpg}}
+\caption{Two of the analysis tabs of the Sahayak UI.}
 \label{fig:tabs}
 \end{figure*}
 
@@ -587,7 +539,7 @@ All experiments run on simulated data produced by the twin; no physical asset is
 \emph{Row-level} metrics are computed on non-censored rows: ROC-AUC, average precision (PR-AUC, the more informative statistic when positives are rare \cite{saito2015}), precision, recall and F1 at the threshold 0.5, and the Brier score \cite{brier1950}. RUL accuracy is the mean absolute error (MAE) over all rows and over rows closer than 120 minutes to failure. \emph{Event-level} metrics reflect operations: an \emph{alarm onset} is the third consecutive flagged tick; a failure is \emph{detected} if an onset occurs between fault start and failure; the \emph{lead time} is the failure tick minus the first onset; and a \emph{false alarm} is an onset while the asset is still perfectly healthy ($h{=}0$), reported per 1000 healthy ticks. Three detectors share these definitions: Level~1 (LightGBM, $p\ge0.5$), Level~2 (Health Engine, $p\ge0.5$) and the static-limit baseline (any tag beyond its limit in Table~\ref{tab:tags}).
 
 \subsection{Level 1 vs.\ Level 2 vs.\ static limits}
-Table~\ref{tab:main} summarises the results. All three detectors eventually detect all 45 failures; they differ in \emph{how early} and \emph{how cleanly}. LightGBM gives a median warning of 56.5--74 min (mean over assets 68.0\,min), the Health Engine 26--41 min (36.1\,min) and static limits 15.5--42 min (25.0\,min). Thus the learned model warns about $2.7\times$ earlier than static limits and $1.9\times$ earlier than the engine (Fig.~\ref{fig:lead}). Static limits also generate false alarms on two assets, R1 (86 onsets, 5.1 per 1000 healthy minutes) and CL (132 onsets, 8.2 per 1000), where a limit that is correct at one operating point fires at another; in these runs neither learned detector produced a false alarm. The Health Engine is the strongest fallback precisely because it uses the same residual idea as the ML model but without learned weights: its PR-AUC is 0.946--0.983 against 0.977--0.983 for LightGBM.
+Table~\ref{tab:main} summarises the results. All three detectors eventually detect all 45 failures; they differ in \emph{how early} and \emph{how cleanly}. LightGBM gives a median warning of 56.5--74 min (mean over assets 68.0\,min), the Health Engine 26--41 min (36.1\,min) and static limits 15.5--42 min (25.0\,min). Thus the learned model warns about $2.7\times$ earlier than static limits and $1.9\times$ earlier than the engine. Static limits also generate false alarms on two assets, R1 (86 onsets, 5.1 per 1000 healthy minutes) and CL (132 onsets, 8.2 per 1000), where a limit that is correct at one operating point fires at another; in these runs neither learned detector produced a false alarm. The Health Engine is the strongest fallback precisely because it uses the same residual idea as the ML model but without learned weights: its PR-AUC is 0.946--0.983 against 0.977--0.983 for LightGBM.
 
 Probability quality is good: the Brier score is 0.003--0.006. At the 0.5 threshold the classifier has precision between 0.80 (R1) and 0.93 (CL) and recall between 0.91 (CL) and 0.97 (F1 and CB). RUL MAE is below 1.7\,min over all rows and 9.8--15.0\,min on rows within 120 minutes of failure, where the task is hardest, and the 80\,\% band half-width is 4.4--7.6\,min.
 
@@ -613,30 +565,6 @@ Mean & 0.9992 & 0.979 & -- & 45/45 & 68.0 & 0 & 0.960 & 36.1 & 0 & -- & 25.0 & 2
 \end{tabular}
 \end{table*}
 
-\begin{figure}[!t]
-\centering
-\begin{tikzpicture}
-\begin{axis}[ybar, width=\columnwidth, height=4.0cm, bar width=4.5pt, ymin=0, ymax=90,
- symbolic x coords={F1,R1,R2,CB,CL}, xtick=data, ylabel={Median warning lead (min)}, ylabel style={font=\footnotesize},
- tick label style={font=\footnotesize}, legend style={font=\tiny, at={(0.5,1.02)}, anchor=south, legend columns=3, draw=none},
- enlarge x limits=0.15, nodes near coords, every node near coord/.append style={font=\tiny, rotate=90, anchor=west}]
-\addplot[fill=cBlue!80, draw=none] coordinates {(F1,63.5) (R1,74) (R2,72) (CB,74) (CL,56.5)};
-\addplot[fill=cL2!85, draw=none] coordinates {(F1,38.5) (R1,41) (R2,34) (CB,41) (CL,26)};
-\addplot[fill=black!40, draw=none] coordinates {(F1,15.5) (R1,16) (R2,18) (CB,42) (CL,33.5)};
-\legend{LightGBM, Health Engine, Static limits}
-\end{axis}
-\end{tikzpicture}
-\caption{Median warning lead time before failure on the 45 held-out failures.}
-\label{fig:lead}
-\end{figure}
-
-\begin{figure}[!t]
-\centering
-\includegraphics[width=0.6\columnwidth]{figs/pr_curve.png}
-\caption{Precision--recall curves for the five failure classifiers (failure within 60 min, held-out runs).}
-\label{fig:pr}
-\end{figure}
-
 \subsection{Feature ablation}
 To check that the residual representation matters, the classifiers were retrained with four feature sets (Table~\ref{tab:abl}): raw values and context only; raw plus residual; everything except the 20-minute slope; and the full set. The full set improves mean PR-AUC from 0.944 (raw) to 0.979. The benefit is largest for R2 (0.915 to 0.979) and CB (0.922 to 0.977), whose faults are subtle at the beginning, and removing the slope alone costs 0.9--7.2 PR-AUC points on R2, CB and CL. Interestingly, raw-only models reach similar \emph{lead times} for several assets, since in the simulator the nominal values vary only mildly with the operating point; the residual and trend features mainly buy \emph{precision}, that is, fewer ticks wrongly flagged. For the coiler, the raw-only model has a reasonable PR-AUC (0.947) but never holds a probability above 0.5 for three consecutive ticks (0/12 detections), whereas the residual models detect all 12; we regard this as evidence that rolling dispersion and trend features help in cases like tension oscillation, where the mean hardly moves. We caution that these differences come from one split of one simulated population.
 
@@ -661,14 +589,7 @@ Mean PR-AUC & .944 & .949 & .947 & \textbf{.979} \\
 \end{table}
 
 \subsection{Explanations}
-Global SHAP importances (Fig.~\ref{fig:shap}) are physically sensible. For F1 the leading attributions are the slab-exit-temperature residual (10-min mean, mean $|\mathrm{SHAP}|$ 1.51) and the fuel-flow residual (1.22), in line with the fouling signature of Table~\ref{tab:tags}; for R1 the live drawer ranks the vibration and bearing-temperature residual means highest (23\,\% and 20\,\% of total attribution in the S1 example of Fig.~\ref{fig:drawer}), followed by roll force and drive current. Features that should \emph{not} matter, such as steel grade or throughput, receive small attributions, which suggests the models rely on degradation signatures rather than operating-point proxies. We did not conduct a human study of whether engineers find these explanations helpful.
-
-\begin{figure*}[!t]
-\centering
-\includegraphics[width=0.7\textwidth]{figs/global_shap.png}
-\caption{Global SHAP importance (mean $|$SHAP$|$ in log-odds) of the top features for each asset's classifier, computed with TreeSHAP on a balanced held-out sample.}
-\label{fig:shap}
-\end{figure*}
+Global SHAP importances (Fig.~\ref{fig:tabs}a) are physically sensible. For F1 the leading attributions are the slab-exit-temperature residual (10-min mean, mean $|\mathrm{SHAP}|$ 1.51) and the fuel-flow residual (1.22), in line with the fouling signature of Table~\ref{tab:tags}; for R1 the live drawer ranks the vibration and bearing-temperature residual means highest (23\,\% and 20\,\% of total attribution in the S1 example of Fig.~\ref{fig:drawer}), followed by roll force and drive current. Features that should \emph{not} matter, such as steel grade or throughput, receive small attributions, which suggests the models rely on degradation signatures rather than operating-point proxies. We did not conduct a human study of whether engineers find these explanations helpful.
 
 \subsection{End-to-end scenarios}
 The component metrics above do not show whether the \emph{whole loop}, from fault to alert to human action, prevents failure. We therefore ran the headless live orchestrator (no LLM key, so the council uses templates) for the four fault scenarios over eight seeds each, cycling steel grades, with 40 warm-up ticks before injection. Table~\ref{tab:scn} reports the results. An alert was raised in 32 of 32 runs, and the line would have tripped in all of them without intervention. Mean lead between alert and failure was 45.8--63.6\,min (minimum 29\,min), i.e.\ enough time for the 30-minute planned maintenance or the 3-minute pump changeover.
