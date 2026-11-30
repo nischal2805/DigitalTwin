@@ -1,0 +1,34 @@
+{
+ "S1": {
+  "asset": "R1",
+  "n": 8,
+  "prevented": 8,
+  "failed": 0,
+  "escalated": 8,
+  "rec": "derate"
+ },
+ "S2": {
+  "asset": "CB",
+  "n": 8,
+  "prevented": 8,
+  "failed": 0,
+  "escalated": 0,
+  "rec": "switch_standby_pump"
+ },
+ "S4": {
+  "asset": "R2",
+  "n": 8,
+  "prevented": 8,
+  "failed": 0,
+  "escalated": 8,
+  "rec": "increase_lube"
+ },
+ "S5": {
+  "asset": "F1",
+  "n": 8,
+  "prevented": 8,
+  "failed": 0,
+  "escalated": 0,
+  "rec": "planned_maintenance"
+ }
+}
